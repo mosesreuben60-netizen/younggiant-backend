@@ -71,6 +71,8 @@ const deliverySchema = new mongoose.Schema({
     timestamp: { type: Date, default: Date.now }
   }],
   estimatedDelivery: Date,
+  driverLocation: { lat: Number, lng: Number },
+  lastUpdated: Date,
   createdAt:   { type: Date, default: Date.now }
 });
 const Delivery = mongoose.model('Delivery', deliverySchema);
@@ -176,6 +178,15 @@ app.patch('/api/bookings/:id/status', auth, async (req, res) => {
   }
 });
 
+// Get active booking assigned to driver
+app.get('/api/bookings/my-active', auth, async (req, res) => {
+  try {
+    const booking = await Booking.findOne({ driverId: req.user.id, status: { $in: ['confirmed','in-transit'] } });
+    if (!booking) return res.status(404).json({ error: 'No active booking' });
+    res.json(booking);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // ─── DRIVER ROUTES ────────────────────────────────────────────────────────────
 
 // Add driver
@@ -196,6 +207,51 @@ app.get('/api/drivers', auth, async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Driver updates their own location (called from driver app)
+app.post('/api/drivers/location', auth, async (req, res) => {
+  try {
+    const { lat, lng, status } = req.body;
+    // Find driver by email matching user
+    const driver = await Driver.findOneAndUpdate(
+      { email: req.user.email || req.user.id },
+      { location: { lat, lng }, status: status || 'active', lastPing: new Date() },
+      { new: true }
+    );
+    res.json({ message: 'Location updated', driver });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Driver updates their own status
+app.patch('/api/drivers/my-status', auth, async (req, res) => {
+  try {
+    const { status, lat, lng } = req.body;
+    const update = { status };
+    if (lat && lng) update.location = { lat, lng };
+    await Driver.findOneAndUpdate({ email: req.user.email }, update);
+    res.json({ message: 'Status updated' });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Get all driver locations (for admin map & customer tracking)
+app.get('/api/drivers/locations', async (req, res) => {
+  try {
+    const drivers = await Driver.find({ status: 'active' }, 'name phone vehicleType location status lastPing');
+    res.json(drivers);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Add tracking location update
+app.post('/api/track/:trackingCode/location', async (req, res) => {
+  try {
+    const { lat, lng } = req.body;
+    await Delivery.findOneAndUpdate(
+      { trackingCode: req.params.trackingCode },
+      { $set: { driverLocation: { lat, lng }, lastUpdated: new Date() } }
+    );
+    res.json({ message: 'Location updated' });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // Update driver status
